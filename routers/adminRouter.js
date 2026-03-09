@@ -1,35 +1,47 @@
 const express = require("express");
 const router = express.Router();
 const passport = require("passport");
+
+// File Upload Middleware
 const upload = require("../middleware/uploads");
-const { requireAuth } = require("../middleware/auth");
+
+// Authentication & Authorization Middleware
+const { requireAuth, requireRole } = require("../middleware/auth");
+
+// Data Operations
 const _contactOps = require("../data/contacts");
 const _projectOps = require("../data/projects");
 const _categoryOps = require("../data/categories");
 const _userOps = require("../data/users");
 
 
-
 // AUTH ROUTES
 
-// Render the visual EJS Form
+// Render the registration form
 router.get("/register", (req, res) => {
     res.render("admin/register", { error: null });
 });
 
-// Handle the Form POST submission
+// Handle the registration form submission
 router.post("/register", async (req, res) => {
-    const { email, password } = req.body;
+    const { name, email, password } = req.body;
 
     // 1. Validation basics
-    if (!email || !password) return res.status(400).send("Bad Payload");
+    if (!name || !email || !password) return res.status(400).send("Bad Payload");
 
     try {
         // 2. Execute Data Operation
-        await _userOps.createUser(email, password);
+        const user = await _userOps.createUser(name, email, password);
 
-        // 3. Divert to Login
-        res.redirect("/admin/login");
+        // 3. Auto-Login
+        req.login(user, (err) => {
+            if (err) throw err;
+            if (req.user && (req.user.role === "ADMIN" || req.user.role === "MODERATOR")) {
+                res.redirect("/admin");
+            } else {
+                res.redirect("/");
+            }
+        });
     } catch (error) {
         if (error.message === "Email_In_Use") {
             return res
@@ -41,18 +53,25 @@ router.post("/register", async (req, res) => {
     }
 });
 
-// Render the visual EJS Login Form
+// Render the login form
 router.get("/login", (req, res) => {
     res.render("admin/login", { error: null });
 });
 
-// Handle the Login submission
+// Handle the login form submission
 router.post(
     "/login",
     passport.authenticate("local", {
-        successRedirect: "/admin", // 5. Redirection on Success
         failureRedirect: "/admin/login",
     }),
+    (req, res) => {
+        // 5. Redirection on Success
+        if (req.user && (req.user.role === "ADMIN" || req.user.role === "MODERATOR")) {
+            res.redirect("/admin");
+        } else {
+            res.redirect("/");
+        }
+    }
 );
 
 // LOGOUT
@@ -73,11 +92,18 @@ router.get("/logout", (req, res, next) => {
 });
 
 // PROTECTED ROUTES
+
+// THE FIRST GATE: Are you logged in?
 router.use(requireAuth);
+
+
+
+// THE SECOND GATE: Allow Mods and Admins?
+router.use(requireRole("ADMIN", "MODERATOR"));
 
 // ADMIN DASHBOARD ROUTE
 router.get("/", async (req, res) => {
-    res.render("admin/index");
+    res.render("admin/index", { user: req.user });
 });
 
 // CONTACT ROUTES
@@ -85,6 +111,12 @@ router.get("/", async (req, res) => {
 // Admin: contacts inbox page
 router.get("/contacts", async (req, res) => {
     const contacts = await _contactOps.getAllContactsAdmin();
+    // 1. Determine explicitly if the user possesses the pure ADMIN role
+    const isAdmin = req.user.role === "ADMIN";
+
+    // 2. Attach that specific Boolean directly to the response locals
+    res.locals.canDeleteContacts = isAdmin;
+
     res.render("admin/contacts/index", { contacts });
 });
 
@@ -100,6 +132,10 @@ router.patch("/contacts/:id/read", async (req, res) => {
 
     res.json({ message: "Contact updated.", updated });
 });
+
+// THE THIRD GATE: Allow only Admins?
+router.use(requireRole("ADMIN"));
+
 
 // Admin: delete a contact submission by id
 router.delete("/contacts/:id", async (req, res) => {
@@ -119,7 +155,115 @@ router.delete("/contacts/:id", async (req, res) => {
     res.json({ message: "Contact deleted.", deletedId: id });
 });
 
-// NEW: PROJECT IMAGE ROUTES
+
+// USER ADMIN ROUTES
+
+// GET: show unified users admin list
+router.get("/users", async (req, res) => {
+    const users = await _userOps.getAllUsers();
+
+    res.render("admin/users/index", {
+        users: users,
+        editUser: null, // No user is actively being edited on initial load
+        error: null,
+    });
+});
+
+// 1. POST: handle adding a completely new user
+router.post("/users", async (req, res) => {
+    const { name, email, password, role } = req.body;
+
+    if (!name || !email || !password || !role) {
+        const users = await _userOps.getAllUsers();
+        return res.render("admin/users/index", {
+            users,
+            editUser: null,
+            error: "All fields required for new user.",
+        });
+    }
+
+    try {
+        // Note: this uses our existing Data layer createUser method!
+        const newUser = await _userOps.createUser(name, email, password);
+        // As an admin creating an account, we want to immediately apply their requested role
+        await _userOps.updateUserById(newUser._id, { role: role });
+
+        res.redirect("/admin/users");
+    } catch (err) {
+        const users = await _userOps.getAllUsers();
+        res.render("admin/users/index", {
+            users,
+            editUser: null,
+            error: "Failed to create user. Email may be in use.",
+        });
+    }
+});
+
+// 2. GET: Trigger the Edit Mode interface
+router.get("/users/:id/edit", async (req, res) => {
+    const { id } = req.params;
+
+    // Fetch everything needed for the unified dashboard...
+    const users = await _userOps.getAllUsers();
+    // ...plus specifically fetch the target user requested for modification
+    const editUser = await _userOps.getUserById(id);
+
+    if (!editUser) return res.redirect("/admin/users");
+
+    // Re-render the identical index view, but this time populate context
+    res.render("admin/users/index", { users, editUser, error: null });
+});
+
+// 3. POST: Handle submitting the Edit User form
+router.post("/users/:id", async (req, res) => {
+    const { id } = req.params;
+    const { name, role } = req.body;
+
+    // We are enabling the modification of the internal role hierarchy and name
+    const result = await _userOps.updateUserById(id, { name, role });
+
+    if (!result.success) {
+        const users = await _userOps.getAllUsers();
+        return res.render("admin/users/index", {
+            users,
+            editUser: null,
+            error: result.errorMessage,
+        });
+    }
+
+    res.redirect("/admin/users");
+});
+
+// 4. POST: Execute the destructive deletion capability
+router.post("/users/:id/delete", async (req, res) => {
+    const { id } = req.params;
+
+    // We actively restrict deletion if the user attempts to delete themselves!
+    if (req.user._id.toString() === id.toString()) {
+        const users = await _userOps.getAllUsers();
+        return res.render("admin/users/index", {
+            users,
+            editUser: null,
+            error: "You cannot delete your own active account.",
+        });
+    }
+
+    const success = await _userOps.deleteUserById(id);
+
+    if (!success) {
+        const users = await _userOps.getAllUsers();
+        return res.render("admin/users/index", {
+            users,
+            editUser: null,
+            error: "Failed to delete user.",
+        });
+    }
+
+    // Operation clean, navigate back home
+    res.redirect("/admin/users");
+});
+
+// PROJECT IMAGE ROUTES
 // GET: Render the Image Gallery View
 router.get("/projects/:projectId/images", async (req, res) => {
     const { projectId } = req.params;

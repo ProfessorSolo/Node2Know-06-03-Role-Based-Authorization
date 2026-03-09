@@ -50,8 +50,9 @@
             Read
           </label>
         </div>
-
+        <% if (canDeleteContacts) { %>
         <button class="btn btn-danger contact-delete">Delete</button>
+        <% } %>
       </div>
     </li>
   <% }) %>

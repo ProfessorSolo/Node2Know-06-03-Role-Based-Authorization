@@ -13,4 +13,22 @@ function requireAuth(req, res, next) {
     return res.redirect("/admin/login");
 }
 
-module.exports = { requireAuth };
+// Layer 2: The dynamic Role Authorization Guard
+function requireRole(...allowedRoles) {
+    return (req, res, next) => {
+        // Failsafe: If no user context exists, bounce them
+        if (!req.user) return res.redirect("/admin/login");
+
+        // Evaluate if the user's role string actively matches the allowed array
+        if (allowedRoles.includes(req.user.role)) {
+            return next();
+        }
+
+        // Explicit Authorization Failure
+        return res
+            .status(403)
+            .send("Access Denied: You do not possess the required capabilities.");
+    };
+}
+
+module.exports = { requireAuth, requireRole };

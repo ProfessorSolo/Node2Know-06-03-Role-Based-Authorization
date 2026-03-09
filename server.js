@@ -63,9 +63,9 @@ app.use(passport.session());
 // View Engine
 app.set("view engine", "ejs");
 
-// Temporary Route (Just to check if it works)
+// Public Home Route
 app.get("/", (req, res) => {
-    res.send("<h1>Server is Running! Next Stop: MongoDB.</h1>");
+    res.render("index", { user: req.user });
 });
 
 // 2. Use the Routers
